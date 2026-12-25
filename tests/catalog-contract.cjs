@@ -31,6 +31,9 @@ vm.runInContext(['replacementPath','audioExtension','clearCatalogAudition','audi
  await ctx.auditionCatalog(failed,button(),true,'fail');assert.equal(ctx.catalogAudio,null);assert.match(ctx.lastNotice,/Audio unavailable/);
  const zip=await ctx.buildStoredZip([{name:'assets/audio/music/garden.wav',data:Uint8Array.from([1,2,3])}]).arrayBuffer();
  const bytes=Buffer.from(zip); assert.equal(bytes.readUInt32LE(0),0x04034b50); assert.equal(bytes.subarray(30,30+bytes.readUInt16LE(26)).toString(),'assets/audio/music/garden.wav');
+ assert.equal(bytes.readUInt16LE(12),33);
+ const directory=bytes.readUInt32LE(bytes.length-6);
+ assert.equal(bytes.readUInt16LE(directory+14),33);
  const sw=readFileSync('sw.js','utf8');assert.match(sw,/k\.startsWith\('audio-sampler-'\)/);
  console.log('PASS: scripts parse; audio-container, path, scene, A/B lifecycle, loop, volume, failure fallback and cache isolation contracts');
 })().catch(e=>{console.error(e);process.exitCode=1});
