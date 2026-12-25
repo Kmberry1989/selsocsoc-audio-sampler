@@ -122,6 +122,7 @@
       color: var(--ink);
       padding: 0 42px 0 13px;
     }
+    #catalog [hidden] { display: none !important; }
     .volume-row { min-height: 48px; display: flex; align-items: center; gap: 12px; }
     input[type="range"] { width: 100%; accent-color: var(--accent); }
     .value {
@@ -339,7 +340,7 @@
   <div class="controls-wrap">
     <div class="controls">
       <div class="control">
-        <label for="sound-jump"><span>Jump to file</span><span>36 slots</span></label>
+        <label for="sound-jump"><span>Jump to file</span><span>Catalog slots</span></label>
         <select id="sound-jump" aria-label="Jump to a replacement file">
           <option value="">Choose an intended filename…</option>
         </select>
@@ -356,6 +357,17 @@
 
   <main>
     <p class="intro-note"><strong>Nothing is installed yet.</strong> Each SFX slot starts with its real procedural sound; the six music tracks are the actual files shipped in the game. Uploaded files stay only in this open page.</p>
+    <section class="sound-card" aria-label="Catalog filters and audition">
+      <div class="lab-grid">
+        <label class="lab-field"><span>Find asset by name, scene or path</span><input id="catalog-search" type="search" placeholder="e.g. plaza, cat, whistle"></label>
+        <label class="lab-field"><span>Asset group</span><select id="catalog-group"><option value="">All groups</option></select></label>
+        <div><p id="catalog-match-count" role="status" aria-live="polite"></p><div class="lab-actions">
+          <button id="catalog-loop" type="button" aria-pressed="false">Track loop: off</button>
+          <button id="catalog-stop" type="button">Stop track audition</button>
+        </div></div>
+      </div>
+      <p class="lab-note">WAV is preferred for game assets. Preview replacements here before installing; a playable upload is not proof of deployment.</p>
+    </section>
     <div id="catalog"></div>
     <div id="labs">
       <section class="section" id="section-sound-lab">
@@ -396,7 +408,7 @@
             <label class="lab-field"><span>Game SFX name</span><select id="sfx-name-pick" class="sfx-name-pick" data-target="sfx-filename" aria-label="Pick a game SFX filename"></select></label>
             <label class="lab-field"><span>Purpose</span><input id="sfx-purpose" type="text" maxlength="90" placeholder="e.g. victory jingle for Snowball Toss" autocomplete="off"></label>
             <button type="button" id="sfx-save" class="play-procedural">Save as new slot</button>
-            <p class="lab-hint">Lands in My Creations as <code>assets/audio/sfx/&lt;filename&gt;.mp3</code></p>
+            <p class="lab-hint">Lands in My Creations as <code>assets/audio/sfx/&lt;filename&gt;.wav</code></p>
           </article>
         </div>
       </section>
@@ -448,7 +460,7 @@
             <label class="lab-field"><span>Game SFX name</span><select id="recipe-name-pick" class="sfx-name-pick" data-target="recipe-filename" aria-label="Pick a game SFX filename"></select></label>
             <label class="lab-field"><span>Purpose</span><input id="recipe-purpose" type="text" maxlength="90" autocomplete="off"></label>
             <button type="button" id="recipe-save" class="play-procedural">Save as new slot</button>
-            <p class="lab-hint">Lands in My Creations as <code>assets/audio/sfx/&lt;filename&gt;.mp3</code></p>
+            <p class="lab-hint">Lands in My Creations as <code>assets/audio/sfx/&lt;filename&gt;.wav</code></p>
           </article>
         </div>
       </section>
@@ -1408,6 +1420,11 @@ class ProceduralCatAudioEngine {
         ["minigames", "minigames", "Minigames"], ["plaza", "plaza", "Plaza"],
         ["shops", "shops", "Shops"], ["title-screen", "title-screen", "Title Screen"]
       ]},
+      { name: "Area Music (not bundled)", engine: "music", unit: "track", sounds: [
+        ["pond", "pond", "Fishing Pond", false], ["garden", "garden", "Garden", false],
+        ["footbridge", "footbridge", "Footbridge", false], ["cat-shelter", "cat-shelter", "Cat Shelter", false],
+        ["bank", "bank", "Bank", false], ["festival", "festival", "Festival", false]
+      ]},
       { name: "Player Emotes", engine: "emotes", sounds: [
         ["laugh", "emote-laugh", "Laugh"], ["grunt", "emote-grunt", "Grunt"],
         ["confusion", "emote-confusion", "Confusion"], ["question", "emote-question", "Question"],
@@ -1442,6 +1459,47 @@ class ProceduralCatAudioEngine {
     var musicTracks = Object.create(null);
     var activeMusic = null;
     var activeUpload = null;
+    var catalogAudio = null, catalogButton = null, catalogToken = 0, catalogLoop = false;
+    function clearCatalogAudition() {
+      catalogToken++;
+      if (catalogAudio) {
+        catalogAudio.pause(); try { catalogAudio.currentTime = 0; } catch (_) {}
+      }
+      if (catalogButton) { catalogButton.classList.remove("is-playing"); catalogButton.setAttribute("aria-pressed", "false"); }
+      catalogAudio = catalogButton = activeMusic = activeUpload = null;
+    }
+    async function auditionCatalog(media, button, loopable, label) {
+      clearCatalogAudition();
+      var ticket = catalogToken;
+      catalogAudio = media; catalogButton = button;
+      media.loop = !!(loopable && catalogLoop);
+      media.volume = volume; media.currentTime = 0;
+      try {
+        await media.play();
+        if (ticket !== catalogToken) { if (catalogAudio !== media) media.pause(); return; }
+        button.classList.add("is-playing"); button.setAttribute("aria-pressed", "true");
+        media.onended = function () { if (ticket === catalogToken) clearCatalogAudition(); };
+        flash(label);
+      } catch (error) {
+        if (ticket === catalogToken) { clearCatalogAudition(); flash("Audio unavailable. Check the file and browser format support."); }
+      }
+    }
+    function replacementPath(engine, fileId, ext) {
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(fileId)) return null;
+      if (engine === "music" && ext !== "wav") return null;
+      if (["wav", "mp3", "ogg", "m4a"].indexOf(ext) < 0) return null;
+      return "assets/audio/" + (engine === "music" ? "music" : "sfx") + "/" + fileId + "." + ext;
+    }
+    async function audioExtension(file) {
+      // Inspect the container, not just the extension supplied by the OS.
+      var b = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+      function tag(i, n) { return String.fromCharCode.apply(null, b.slice(i, i + n)); }
+      if (tag(0, 4) === "RIFF" && tag(8, 4) === "WAVE") return "wav";
+      if (tag(0, 4) === "OggS") return "ogg";
+      if (tag(0, 3) === "ID3" || (b[0] === 255 && (b[1] & 224) === 224 && (b[1] & 6) !== 0)) return "mp3";
+      if (tag(4, 4) === "ftyp" && /^(M4A |isom|mp42|mp41)$/.test(tag(8, 4))) return "m4a";
+      return "";
+    }
     var noticeTimer = null;
     var volume = 0.70;
 
@@ -1456,38 +1514,44 @@ class ProceduralCatAudioEngine {
     function renderCatalog() {
       var catalog = document.getElementById("catalog");
       var jump = document.getElementById("sound-jump");
+      var group = document.getElementById("catalog-group");
       categories.forEach(function (category) {
         var sectionId = "section-" + slugify(category.name);
         var section = document.createElement("section");
         section.className = "section";
         section.id = sectionId;
+        section.dataset.category = category.name;
+        var groupOption = document.createElement("option");
+        groupOption.value = category.name; groupOption.textContent = category.name;
+        group.appendChild(groupOption);
         var cards = category.sounds.map(function (sound) {
           var method = sound[0], fileId = sound[1], friendly = sound[2];
           var cardId = "sound-" + fileId;
           var option = document.createElement("option");
           option.value = cardId;
           var isMusic = category.engine === "music";
-          option.textContent = fileId + (isMusic ? ".wav" : ".mp3") + " — " + friendly;
+          option.textContent = fileId + (".wav") + " — " + friendly;
           jump.appendChild(option);
           if (isMusic) {
+            var bundled = sound[3] !== false;
             return '<article class="sound-card" id="' + cardId + '" data-file-id="' + fileId + '" data-engine="music" data-method="' + method + '">' +
               '<div class="sound-top"><h3>' + escapeHTML(friendly) + '</h3><span class="method">.wav</span></div>' +
               '<div class="path">assets/audio/music/' + escapeHTML(fileId) + '.wav</div>' +
-              '<div class="status in-game"><span class="status-dot"></span><span class="status-text">In the game</span></div>' +
+              '<div class="status' + (bundled ? ' in-game' : '') + '"><span class="status-dot"></span><span class="status-text">' + (bundled ? 'Bundled reference track' : 'No bundled reference — upload your own') + '</span></div>' +
               '<div class="actions">' +
-                '<button class="play-track" type="button">Play track</button>' +
+                '<button class="play-track" type="button"' + (bundled ? '' : ' disabled') + '>Play track</button>' +
                 '<label class="upload-control"><span class="upload-caption">Upload replacement</span><input class="file-input" type="file" accept="audio/*" aria-label="Upload replacement for ' + escapeHTML(friendly) + '"></label>' +
-                '<button class="play-mine" type="button" disabled>Play mine</button>' +
+                '<button class="play-mine" type="button" disabled>Play mine</button><button class="download-replacement" type="button" disabled>Download game file</button>' +
               '</div></article>';
           }
           return '<article class="sound-card" id="' + cardId + '" data-file-id="' + fileId + '" data-engine="' + category.engine + '" data-method="' + method + '">' +
             '<div class="sound-top"><h3>' + escapeHTML(friendly) + '</h3><span class="method">.' + escapeHTML(method) + '()</span></div>' +
-            '<div class="path">assets/audio/sfx/' + escapeHTML(fileId) + '.mp3</div>' +
+            '<div class="path">assets/audio/sfx/' + escapeHTML(fileId) + '.wav</div>' +
             '<div class="status"><span class="status-dot"></span><span class="status-text">Procedural only</span></div>' +
             '<div class="actions">' +
               '<button class="play-procedural" type="button">Play procedural</button>' +
               '<label class="upload-control"><span class="upload-caption">Upload replacement</span><input class="file-input" type="file" accept="audio/*" aria-label="Upload replacement for ' + escapeHTML(friendly) + '"></label>' +
-              '<button class="play-mine" type="button" disabled>Play mine</button>' +
+              '<button class="play-mine" type="button" disabled>Play mine</button><button class="download-replacement" type="button" disabled>Download game file</button>' +
             '</div></article>';
         }).join("");
         section.innerHTML = '<div class="section-heading"><h2>' + escapeHTML(category.name) + '</h2><span class="section-rule"></span><span class="section-count">' + category.sounds.length + ' ' + (category.unit || "sound") + (category.sounds.length === 1 ? '' : 's') + '</span></div><div class="grid">' + cards + '</div>';
@@ -1514,6 +1578,9 @@ class ProceduralCatAudioEngine {
       Object.keys(uploads).forEach(function (fileId) { uploads[fileId].audio.volume = volume; });
       Object.keys(musicTracks).forEach(function (fileId) { musicTracks[fileId].volume = volume; });
       if (activeMusic) activeMusic.volume = volume;
+      if (catalogAudio) catalogAudio.volume = volume;
+      if (musicPreviewAudio) musicPreviewAudio.volume = volume;
+      if (creations) creations.forEach(function (c) { if (c._audio) c._audio.volume = volume; });
     }
 
     function flash(message) {
@@ -1531,13 +1598,44 @@ class ProceduralCatAudioEngine {
     }
 
     renderCatalog();
+    function filterCatalog() {
+      var query = document.getElementById("catalog-search").value.trim().toLowerCase();
+      var group = document.getElementById("catalog-group").value;
+      var visible = 0;
+      document.querySelectorAll("#catalog .section").forEach(function (section) {
+        var sectionCount = 0;
+        section.querySelectorAll(".sound-card").forEach(function (card) {
+          var matches = (!group || section.dataset.category === group) &&
+            (!query || (card.textContent + section.dataset.category).toLowerCase().includes(query));
+          card.hidden = !matches;
+          if (matches) { visible++; sectionCount++; }
+        });
+        section.hidden = !sectionCount;
+      });
+      document.getElementById("catalog-match-count").textContent = visible + " matching assets";
+    }
+    filterCatalog();
+    document.getElementById("catalog-search").addEventListener("input", filterCatalog);
+    document.getElementById("catalog-group").addEventListener("change", filterCatalog);
+    document.getElementById("catalog-loop").addEventListener("click", function () {
+      catalogLoop = !catalogLoop;
+      this.setAttribute("aria-pressed", String(catalogLoop));
+      this.textContent = "Track loop: " + (catalogLoop ? "on" : "off");
+      if (catalogAudio && catalogButton && catalogButton.closest('[data-engine="music"]')) catalogAudio.loop = catalogLoop;
+    });
+    document.getElementById("catalog-stop").addEventListener("click", function () {
+      clearCatalogAudition(); flash("Catalog audition stopped");
+    });
 
     document.getElementById("sound-jump").addEventListener("change", function (event) {
       if (!event.target.value) return;
       var card = document.getElementById(event.target.value);
       if (card) {
+        document.getElementById("catalog-search").value = "";
+        document.getElementById("catalog-group").value = "";
+        filterCatalog();
         card.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
-        card.querySelector(".play-procedural").focus({ preventScroll: true });
+        (card.querySelector(".play-procedural:not(:disabled), .play-track:not(:disabled)") || card.querySelector(".file-input")).focus({ preventScroll: true });
       }
     });
 
@@ -1561,19 +1659,14 @@ class ProceduralCatAudioEngine {
             track.preload = "auto";
             musicTracks[fileId] = track;
           }
-          if (activeMusic && activeMusic !== track) { activeMusic.pause(); activeMusic.currentTime = 0; }
-          track.currentTime = 0;
-          track.volume = volume;
-          await track.play();
-          activeMusic = track;
-          markPlaying(button);
-          flash("Playing track: " + fileId);
+          await auditionCatalog(track, button, true, "Playing track: " + fileId);
         } catch (error) {
           flash("This track could not play.");
         }
       }
       if (button.classList.contains("play-procedural")) {
         try {
+          clearCatalogAudition();
           await ensureAudio();
           var engine = engines[card.dataset.engine];
           var method = card.dataset.method;
@@ -1588,39 +1681,51 @@ class ProceduralCatAudioEngine {
       if (button.classList.contains("play-mine")) {
         var item = uploads[fileId];
         if (!item) return;
-        if (activeUpload && activeUpload !== item.audio) { activeUpload.pause(); activeUpload.currentTime = 0; }
-        item.audio.currentTime = 0;
-        item.audio.volume = volume;
-        try {
-          await item.audio.play();
-          activeUpload = item.audio;
-          markPlaying(button);
-          flash("Playing upload: " + item.file.name);
-        } catch (error) {
-          flash("The uploaded audio could not play.");
+        await auditionCatalog(item.audio, button, card.dataset.engine === "music", "Playing upload: " + item.file.name);
+      }
+      if (button.classList.contains("download-replacement")) {
+        var replacement = uploads[fileId];
+        if (replacement && replacement.path) {
+          downloadBlob(replacement.file, replacement.path.split("/").pop());
+          flash("Install in " + replacement.path);
         }
       }
     });
 
-    document.getElementById("catalog").addEventListener("change", function (event) {
+    document.getElementById("catalog").addEventListener("change", async function (event) {
       if (!event.target.matches('input[type="file"]')) return;
       var card = event.target.closest(".sound-card");
       var file = event.target.files && event.target.files[0];
       if (!card || !file) return;
       var fileId = card.dataset.fileId;
-      if (uploads[fileId]) URL.revokeObjectURL(uploads[fileId].url);
+      if (uploads[fileId]) {
+        if (catalogAudio === uploads[fileId].audio) clearCatalogAudition();
+        URL.revokeObjectURL(uploads[fileId].url);
+      }
       var url = URL.createObjectURL(file);
       var audio = new Audio(url);
       audio.preload = "metadata";
       audio.volume = volume;
-      uploads[fileId] = { file: file, url: url, audio: audio };
+      var upload = { file: file, url: url, audio: audio, path: null };
+      uploads[fileId] = upload;
       card.querySelector(".play-mine").disabled = false;
       var status = card.querySelector(".status");
       status.classList.add("loaded");
       var isMusicCard = card.dataset.engine === "music";
-      var expected = fileId + (isMusicCard ? ".wav" : ".mp3");
-      var differs = file.name.toLowerCase() !== expected.toLowerCase();
-      status.querySelector(".status-text").textContent = "Loaded: " + file.name + (differs ? " (filename differs)" : "");
+      var download = card.querySelector(".download-replacement");
+      download.disabled = true;
+      status.querySelector(".status-text").textContent = "Checking audio container…";
+      try {
+        var ext = await audioExtension(file);
+        if (uploads[fileId] !== upload) return;
+        upload.path = replacementPath(card.dataset.engine, fileId, ext);
+        download.disabled = !upload.path;
+        status.querySelector(".status-text").textContent = upload.path
+          ? "Recognized container — " + upload.path
+          : "Preview only: unsupported container or music must be WAV";
+      } catch (_) {
+        if (uploads[fileId] === upload) status.querySelector(".status-text").textContent = "Could not inspect audio file";
+      }
       flash("Replacement loaded for " + fileId);
     });
 
@@ -2748,7 +2853,7 @@ class ProceduralCatAudioEngine {
       empty.style.display = creations.length ? "none" : "";
       grid.innerHTML = creations.map(function (c) {
         var isSfx = c.kind === "sfx";
-        var path = isSfx ? "assets/audio/sfx/" + c.filename + ".mp3" : "assets/audio/music/" + c.filename + ".wav";
+        var path = isSfx ? "assets/audio/sfx/" + c.filename + ".wav" : "assets/audio/music/" + c.filename + ".wav";
         return '<article class="sound-card" data-seq="' + c.seq + '">' +
           '<div class="sound-top"><h3>' + escapeHTML(c.label) + '</h3><span class="type-badge">' + (isSfx ? "SFX" : "MUSIC") + '</span></div>' +
           '<div class="path">' + escapeHTML(path) + '</div>' +
@@ -2949,7 +3054,7 @@ class ProceduralCatAudioEngine {
 
     /* ---------- Game music pack export ---------- */
 
-    var GAME_SCENES = ["title-screen", "home", "plaza", "shops", "minigames", "board-game"];
+    var GAME_SCENES = ["title-screen", "home", "plaza", "shops", "minigames", "board-game", "pond", "garden", "footbridge", "cat-shelter", "bank", "festival"];
 
     function sceneFromText(text) {
       var t = String(text || "").toLowerCase();
@@ -2960,6 +3065,10 @@ class ProceduralCatAudioEngine {
       if (/(^|[^a-z])minigames?([^a-z]|$)/.test(t)) hits.push("minigames");
       if (/(^|[^a-z])shops?([^a-z]|$)/.test(t)) hits.push("shops");
       if (/(^|[^a-z])home([^a-z]|$)/.test(t)) hits.push("home");
+      ["pond", "garden", "footbridge", "bank", "festival"].forEach(function (scene) {
+        if (new RegExp("(^|[^a-z])" + scene + "([^a-z]|$)").test(t)) hits.push(scene);
+      });
+      if (/(^|[^a-z])cat(\s|-)+shelter([^a-z]|$)/.test(t)) hits.push("cat-shelter");
       return hits.length === 1 ? hits[0] : null;
     }
 
@@ -3056,7 +3165,7 @@ class ProceduralCatAudioEngine {
             ? await renderSeqBlob(seqFromCreation(c))
             : await renderMusicBlob({ mood: c.mood, key: c.key, bpm: c.bpm, density: c.density }, c.seed);
           var buf = new Uint8Array(await blob.arrayBuffer());
-          entries.push({ name: scenes[i] + ".wav", data: buf });
+          entries.push({ name: "assets/audio/music/" + scenes[i] + ".wav", data: buf });
           flash("Rendered " + (i + 1) + " of " + scenes.length + "…");
         }
         downloadBlob(buildStoredZip(entries), "game-music-pack.zip");
